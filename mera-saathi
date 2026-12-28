@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="hi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Mera Saathi</title>
+<style>
+:root{--bg:#f3f6fb;--card:#fff;--ink:#14213d;--line:#d5ddec;--acc:#3346d3;color-scheme:light}
+@media(prefers-color-scheme:dark){:root{--bg:#10162a;--card:#1a2238;--ink:#eef1fa;--line:#313c5c;--acc:#6f80f0;color-scheme:dark}}
+*{box-sizing:border-box}
+body{margin:0;height:100dvh;display:flex;flex-direction:column;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif}
+header,nav,form{display:flex;gap:8px;padding:10px;max-width:680px;width:100%;margin:0 auto}
+header{justify-content:space-between;align-items:center;font-size:20px;font-weight:700}
+button,input,textarea{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:9px 12px}
+button.on,form button{background:var(--acc);color:#fff;border-color:var(--acc)}
+nav button{flex:1}
+main{flex:1;overflow:auto;padding:10px;max-width:680px;width:100%;margin:0 auto}
+.msg{background:var(--card);padding:10px 12px;border-radius:12px;margin:0 0 8px;white-space:pre-wrap;overflow-wrap:anywhere;width:fit-content;max-width:88%}
+.me{background:var(--acc);color:#fff;margin-left:auto}
+.row{display:flex;gap:8px;align-items:center;border-bottom:1px solid var(--line);padding:8px 0}
+.row span{flex:1;overflow-wrap:anywhere}
+form input{flex:1;min-width:0}
+textarea{width:100%;height:100%}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<header>Mera Saathi <button id="keyBtn">API key</button></header>
+<nav><button data-t="chat" class="on">Chat</button><button data-t="todo">Kaam</button><button data-t="notes">Notes</button></nav>
+<main>
+  <section id="chat"></section>
+  <section id="todo" hidden></section>
+  <textarea id="notes" hidden placeholder="Yahan apne notes likhiye"></textarea>
+</main>
+<form id="f"><input id="q" placeholder="Likhiye..." autocomplete="off"><button>Bhejo</button></form>
+<script>
+const MODEL = "gemini-3.1-flash-lite"; // model band ho jaye to yahan naam badlein
+const $ = id => document.getElementById(id);
+const load = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d } catch { return d } };
+const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)) } catch {} };
+let key = load("key", ""), todos = load("todos", []), history = [], tab = "chat", busy = false;
+
+function bubble(text, me) {
+  const d = document.createElement("div");
+  d.className = me ? "msg me" : "msg";
+  d.textContent = text;
+  $("chat").append(d);
+  d.scrollIntoView();
+  return d;
+}
+function drawTodos() {
+  $("todo").replaceChildren(...todos.map((t, i) => {
+    const r = document.createElement("div"), s = document.createElement("span"), b = document.createElement("button");
+    r.className = "row"; s.textContent = t; b.textContent = "Ho gaya";
+    b.onclick = () => { todos.splice(i, 1); save("todos", todos); drawTodos() };
+    r.append(s, b); return r;
+  }));
+  if (!todos.length) $("todo").textContent = "Koi kaam nahi hai. Neeche likh kar jodiye.";
+}
+function addTodo(t) { todos.push(t); save("todos", todos); drawTodos() }
+
+document.querySelectorAll("nav button").forEach(b => b.onclick = () => {
+  tab = b.dataset.t;
+  document.querySelectorAll("nav button").forEach(x => x.classList.toggle("on", x === b));
+  ["chat", "todo", "notes"].forEach(id => $(id).hidden = id !== tab);
+  $("f").hidden = tab === "notes";
+});
+$("keyBtn").onclick = () => {
+  $("q").value = "";
+  document.querySelector("nav button").click();
+  bubble("Google AI Studio wali API key neeche box mein paste karke Bhejo dabaiye.");
+  key = ""; save("key", "");
+};
+$("notes").value = load("notes", "");
+$("notes").oninput = e => save("notes", e.target.value);
+
+$("f").onsubmit = async e => {
+  e.preventDefault();
+  const text = $("q").value.trim();
+  if (!text || busy) return;
+  $("q").value = "";
+  if (tab === "todo") return addTodo(text);
+  if (!key) {
+    if (/^\S{30,}$/.test(text)) { key = text; save("key", key); bubble("Key save ho gayi. Ab kuch bhi puchiye.") }
+    else bubble("Pehle API key paste kijiye.");
+    return;
+  }
+  busy = true;
+  bubble(text, true);
+  history.push({ role: "user", parts: [{ text }] });
+  const wait = bubble("Soch raha hoon...");
+  try {
+    const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-goog-api-key": key },
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: "You are a helpful personal assistant. Reply in the user's language, briefly, in plain text. If the user asks to add a task or be reminded of something, also put a separate line: TASK: <the task>" }] },
+        contents: history.slice(-20)
+      })
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error?.message || res.status);
+    const reply = data.candidates?.[0]?.content?.parts?.map(p => p.text || "").join("") || "Jawab nahi mila.";
+    history.push({ role: "model", parts: [{ text: reply }] });
+    [...reply.matchAll(/^TASK:\s*(.+)$/gm)].forEach(m => addTodo(m[1]));
+    wait.textContent = reply.replace(/^TASK:\s*/gm, "Kaam list mein joda: ");
+  } catch (err) {
+    history.pop();
+    wait.textContent = "Jawab nahi aaya: " + err.message;
+  }
+  busy = false;
+};
+drawTodos();
+bubble(key ? "Namaste! Kya madad chahiye?" : "Namaste! Shuru karne ke liye apni free Gemini API key neeche paste karke Bhejo dabaiye.");
+</script>
+</body>
+</html>
